@@ -9,29 +9,419 @@ jobs:
   build-wasm:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Setup Emscripten
         uses: mymindstorm/setup-emsdk@v14
 
-      - name: Compile C DSP to WebAssembly
+      - name: Generate and Compile NujabesBox
         run: |
-          mkdir -p dist
-          emcc src/nujabes_dsp.c web/wasm_bridge.c -O3 \
+          mkdir -p build
+          cat << 'EOF' > build/nujabes_dsp.h
+          #ifndef NUJABES_DSP_H
+          #define NUJABES_DSP_H
+          #include <stdint.h>
+          #include <stdbool.h>
+
+          #define SAMPLE_RATE 32000
+          #define MAX_VOICES  4
+          #define SEQ_STEPS   16
+
+          typedef enum { KEY_MODE_NOTES = 0, KEY_MODE_JAZZ_CHORDS, KEY_MODE_SEQ_EDIT } KeyMode;
+          typedef enum { DRUM_KICK = 0, DRUM_SNARE, DRUM_HAT, DRUM_COUNT } DrumTrack;
+
+          typedef struct {
+              float cutoff;
+              float swing;
+              float lofi_amount;
+              uint16_t bpm;
+              bool playing;
+              uint8_t current_step;
+              uint32_t sample_counter;
+              uint8_t drum_pattern[DRUM_COUNT][SEQ_STEPS];
+              int8_t chord_pattern[SEQ_STEPS];
+              KeyMode key_mode;
+              uint8_t active_drum_track;
+              char current_chord_name[12];
+              float output_peak;
+          } NujabesState;
+
+          extern NujabesState g_synth;
+          void nujabes_init(void);
+          void nujabes_note_on(uint8_t key_index);
+          void nujabes_note_off(uint8_t key_index);
+          void nujabes_trigger_drum(DrumTrack track);
+          void nujabes_process_audio(int16_t *stereo_out, uint32_t num_frames);
+          #endif
+          EOF
+
+          cat << 'EOF' > build/nujabes_dsp.c
+          #include "nujabes_dsp.h"
+          #include <math.h>
+          #include <string.h>
+
+          #ifndef M_PI
+          #define M_PI 3.14159265358979323846f
+          #endif
+
+          NujabesState g_synth;
+
+          static const uint8_t SCALE_NOTES[16] = {
+              50, 52, 53, 55, 57, 59, 60, 62,
+              64, 65, 67, 69, 71, 72, 74, 76
+          };
+
+          static const uint8_t JAZZ_CHORDS[16][4] = {
+              {50, 53, 57, 60}, {52, 55, 59, 62}, {53, 57, 60, 64}, {55, 59, 62, 65},
+              {57, 60, 64, 67}, {58, 62, 65, 69}, {60, 64, 67, 71}, {62, 65, 69, 72},
+              {50, 57, 60, 64}, {53, 60, 64, 67}, {55, 60, 64, 69}, {57, 64, 67, 71},
+              {48, 55, 59, 62}, {46, 53, 57, 60}, {45, 52, 55, 60}, {50, 53, 60, 64}
+          };
+
+          static const char* CHORD_NAMES[16] = {
+              "Dm7", "Em7", "Fmaj7", "G7", "Am7", "Bbmaj7", "Cmaj7", "Dm7+",
+              "Dm9", "Fmaj9", "G13sus", "Am9", "Cmaj9", "Bbmaj9", "Am7b13", "Dm9*"
+          };
+
+          typedef struct {
+              bool active;
+              uint8_t owner_key;
+              float freq, phase_carrier, phase_mod, env, tine_env;
+          } RhodesVoice;
+
+          static RhodesVoice voices[MAX_VOICES];
+          static uint8_t next_voice = 0;
+          static float kick_phase = 0.0f, kick_env = 0.0f;
+          static float snare_env = 0.0f, snare_tone_phase = 0.0f;
+          static float hat_env = 0.0f;
+          static float lp_z1_l = 0.0f, lp_z2_l = 0.0f, lp_z1_r = 0.0f, lp_z2_r = 0.0f;
+          static float tremolo_phase = 0.0f;
+          static uint32_t rng_state = 0x12345678;
+
+          static inline float fast_rand(void) {
+              rng_state ^= rng_state << 13;
+              rng_state ^= rng_state >> 17;
+              rng_state ^= rng_state << 5;
+              return ((float)(rng_state & 0xFFFF) / 32768.0f) - 1.0f;
+          }
+
+          static inline float midi_to_freq(uint8_t note) {
+              return 440.0f * powf(2.0f, ((float)note - 69.0f) / 12.0f);
+          }
+
+          static void trigger_voice(uint8_t midi_note, uint8_t owner_key) {
+              RhodesVoice *v = &voices[next_voice];
+              next_voice = (next_voice + 1) % MAX_VOICES;
+              v->active = true;
+              v->owner_key = owner_key;
+              v->freq = midi_to_freq(midi_note);
+              v->phase_carrier = 0.0f;
+              v->phase_mod = 0.0f;
+              v->env = 1.0f;
+              v->tine_env = 1.0f;
+          }
+
+          void nujabes_init(void) {
+              memset(&g_synth, 0, sizeof(NujabesState));
+              memset(voices, 0, sizeof(voices));
+              g_synth.cutoff = 0.55f;
+              g_synth.swing = 0.62f;
+              g_synth.lofi_amount = 0.35f;
+              g_synth.bpm = 88;
+              g_synth.playing = true;
+              g_synth.key_mode = KEY_MODE_JAZZ_CHORDS;
+              strcpy(g_synth.current_chord_name, "Fmaj7");
+
+              const uint8_t def_kick[16]  = {1,0,0,0, 0,0,0,1, 0,0,1,0, 0,0,0,0};
+              const uint8_t def_snare[16] = {0,0,0,0, 1,0,0,0, 0,0,0,0, 1,0,0,0};
+              const uint8_t def_hat[16]   = {1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,1};
+              memcpy(g_synth.drum_pattern[DRUM_KICK], def_kick, 16);
+              memcpy(g_synth.drum_pattern[DRUM_SNARE], def_snare, 16);
+              memcpy(g_synth.drum_pattern[DRUM_HAT], def_hat, 16);
+
+              for (int i = 0; i < 16; i++) g_synth.chord_pattern[i] = -1;
+              g_synth.chord_pattern[0]  = 2;
+              g_synth.chord_pattern[6]  = 1;
+              g_synth.chord_pattern[8]  = 0;
+              g_synth.chord_pattern[14] = 6;
+          }
+
+          void nujabes_note_on(uint8_t key_index) {
+              if (key_index >= 16) return;
+              if (g_synth.key_mode == KEY_MODE_JAZZ_CHORDS) {
+                  strcpy(g_synth.current_chord_name, CHORD_NAMES[key_index]);
+                  for (int i = 0; i < 4; i++) trigger_voice(JAZZ_CHORDS[key_index][i], key_index);
+              } else if (g_synth.key_mode == KEY_MODE_NOTES) {
+                  trigger_voice(SCALE_NOTES[key_index], key_index);
+              }
+          }
+
+          void nujabes_note_off(uint8_t key_index) {
+              for (int i = 0; i < MAX_VOICES; i++) {
+                  if (voices[i].owner_key == key_index) voices[i].env *= 0.65f;
+              }
+          }
+
+          void nujabes_trigger_drum(DrumTrack track) {
+              if (track == DRUM_KICK) { kick_env = 1.0f; kick_phase = 0.0f; }
+              else if (track == DRUM_SNARE) { snare_env = 1.0f; snare_tone_phase = 0.0f; }
+              else if (track == DRUM_HAT) { hat_env = 1.0f; }
+          }
+
+          static void advance_sequencer_step(void) {
+              uint8_t step = g_synth.current_step;
+              if (g_synth.drum_pattern[DRUM_KICK][step])  nujabes_trigger_drum(DRUM_KICK);
+              if (g_synth.drum_pattern[DRUM_SNARE][step]) nujabes_trigger_drum(DRUM_SNARE);
+              if (g_synth.drum_pattern[DRUM_HAT][step])   nujabes_trigger_drum(DRUM_HAT);
+              int8_t chord_idx = g_synth.chord_pattern[step];
+              if (chord_idx >= 0 && chord_idx < 16) {
+                  strcpy(g_synth.current_chord_name, CHORD_NAMES[chord_idx]);
+                  for (int i = 0; i < 4; i++) trigger_voice(JAZZ_CHORDS[chord_idx][i], 255);
+              }
+              g_synth.current_step = (step + 1) % SEQ_STEPS;
+          }
+
+          void nujabes_process_audio(int16_t *stereo_out, uint32_t num_frames) {
+              uint32_t base_step_samples = (SAMPLE_RATE * 60) / (g_synth.bpm * 4);
+              float peak = 0.0f;
+              for (uint32_t n = 0; n < num_frames; n++) {
+                  if (g_synth.playing) {
+                      bool is_odd_step = (g_synth.current_step % 2) == 1;
+                      float swing_mult = is_odd_step ? (2.0f * (1.0f - g_synth.swing)) : (2.0f * g_synth.swing);
+                      uint32_t target_samples = (uint32_t)(base_step_samples * swing_mult);
+                      g_synth.sample_counter++;
+                      if (g_synth.sample_counter >= target_samples) {
+                          g_synth.sample_counter = 0;
+                          advance_sequencer_step();
+                      }
+                  }
+                  float rhodes_mix = 0.0f;
+                  for (int v = 0; v < MAX_VOICES; v++) {
+                      if (!voices[v].active) continue;
+                      float dt = voices[v].freq / (float)SAMPLE_RATE;
+                      voices[v].phase_carrier += dt;
+                      voices[v].phase_mod += dt * 7.0f;
+                      if (voices[v].phase_carrier >= 1.0f) voices[v].phase_carrier -= 1.0f;
+                      if (voices[v].phase_mod >= 1.0f) voices[v].phase_mod -= 1.0f;
+                      float mod = sinf(2.0f * M_PI * voices[v].phase_mod) * (voices[v].tine_env * 0.45f);
+                      float sample = sinf(2.0f * M_PI * voices[v].phase_carrier + mod);
+                      rhodes_mix += sample * voices[v].env * 0.22f;
+                      voices[v].env *= 0.99992f;
+                      voices[v].tine_env *= 0.9993f;
+                      if (voices[v].env < 0.002f) voices[v].active = false;
+                  }
+                  tremolo_phase += 3.8f / (float)SAMPLE_RATE;
+                  if (tremolo_phase >= 1.0f) tremolo_phase -= 1.0f;
+                  float pan_l = 0.85f + 0.15f * sinf(2.0f * M_PI * tremolo_phase);
+                  float pan_r = 0.85f - 0.15f * sinf(2.0f * M_PI * tremolo_phase);
+
+                  float drum_mix = 0.0f;
+                  if (kick_env > 0.001f) {
+                      float k_freq = 48.0f + 95.0f * (kick_env * kick_env * kick_env);
+                      kick_phase += k_freq / (float)SAMPLE_RATE;
+                      if (kick_phase >= 1.0f) kick_phase -= 1.0f;
+                      drum_mix += sinf(2.0f * M_PI * kick_phase) * kick_env * 0.55f;
+                      kick_env *= 0.9991f;
+                  }
+                  if (snare_env > 0.001f) {
+                      snare_tone_phase += 185.0f / (float)SAMPLE_RATE;
+                      if (snare_tone_phase >= 1.0f) snare_tone_phase -= 1.0f;
+                      drum_mix += (sinf(2.0f * M_PI * snare_tone_phase) * 0.35f + fast_rand() * 0.65f) * snare_env * 0.42f;
+                      snare_env *= 0.9986f;
+                  }
+                  if (hat_env > 0.001f) {
+                      drum_mix += fast_rand() * hat_env * 0.18f;
+                      hat_env *= 0.9965f;
+                  }
+
+                  float vinyl = 0.0f;
+                  if (g_synth.lofi_amount > 0.05f) {
+                      float r = fast_rand();
+                      if (r > 0.996f) vinyl = (r - 0.996f) * 35.0f * g_synth.lofi_amount;
+                      vinyl += fast_rand() * 0.004f * g_synth.lofi_amount;
+                  }
+
+                  float mix_l = (rhodes_mix * pan_l) + drum_mix + vinyl;
+                  float mix_r = (rhodes_mix * pan_r) + drum_mix + vinyl;
+
+                  float f = g_synth.cutoff * 0.85f + 0.05f;
+                  lp_z1_l += f * (mix_l - lp_z1_l);
+                  lp_z2_l += f * (lp_z1_l - lp_z2_l);
+                  lp_z1_r += f * (mix_r - lp_z1_r);
+                  lp_z2_r += f * (lp_z1_r - lp_z2_r);
+
+                  float drive = 1.0f + g_synth.lofi_amount * 1.6f;
+                  float out_l = tanhf(lp_z2_l * drive);
+                  float out_r = tanhf(lp_z2_r * drive);
+                  float abs_l = fabsf(out_l);
+                  if (abs_l > peak) peak = abs_l;
+
+                  stereo_out[n * 2]     = (int16_t)(out_l * 30000.0f);
+                  stereo_out[n * 2 + 1] = (int16_t)(out_r * 30000.0f);
+              }
+              g_synth.output_peak = peak;
+          }
+          EOF
+
+          cat << 'EOF' > build/wasm_bridge.c
+          #include "nujabes_dsp.h"
+          #include <emscripten.h>
+
+          EMSCRIPTEN_KEEPALIVE void wasm_init(void) { nujabes_init(); }
+          EMSCRIPTEN_KEEPALIVE void wasm_process(int16_t *out, uint32_t frames) { nujabes_process_audio(out, frames); }
+          EMSCRIPTEN_KEEPALIVE void wasm_key_down(uint8_t k) {
+              if (g_synth.key_mode == KEY_MODE_SEQ_EDIT) {
+                  uint8_t *v = &g_synth.drum_pattern[g_synth.active_drum_track][k];
+                  *v = (*v == 0) ? 1 : 0;
+              } else { nujabes_note_on(k); }
+          }
+          EMSCRIPTEN_KEEPALIVE void wasm_key_up(uint8_t k) {
+              if (g_synth.key_mode != KEY_MODE_SEQ_EDIT) nujabes_note_off(k);
+          }
+          EMSCRIPTEN_KEEPALIVE void wasm_set_param(int id, float val) {
+              if (id == 0) g_synth.cutoff = val;
+              if (id == 1) g_synth.swing = val;
+              if (id == 2) g_synth.lofi_amount = val;
+              if (id == 3) g_synth.bpm = (uint16_t)val;
+          }
+          EMSCRIPTEN_KEEPALIVE void wasm_toggle_play(void) {
+              g_synth.playing = !g_synth.playing;
+              if (g_synth.playing) { g_synth.current_step = 0; g_synth.sample_counter = 0; }
+          }
+          EMSCRIPTEN_KEEPALIVE void wasm_set_mode(int m) { g_synth.key_mode = (KeyMode)m; }
+          EMSCRIPTEN_KEEPALIVE void wasm_set_drum(int d) { g_synth.active_drum_track = (uint8_t)d; }
+          EMSCRIPTEN_KEEPALIVE int wasm_get_playing(void) { return g_synth.playing ? 1 : 0; }
+          EMSCRIPTEN_KEEPALIVE int wasm_get_step(void) { return g_synth.current_step; }
+          EMSCRIPTEN_KEEPALIVE const char* wasm_get_chord(void) { return g_synth.current_chord_name; }
+          EMSCRIPTEN_KEEPALIVE int wasm_get_step_active(int s) {
+              if (g_synth.key_mode == KEY_MODE_SEQ_EDIT) return g_synth.drum_pattern[g_synth.active_drum_track][s] != 0 ? 1 : 0;
+              return (g_synth.chord_pattern[s] != -1) || (g_synth.drum_pattern[DRUM_KICK][s] != 0) ? 1 : 0;
+          }
+          EOF
+
+          cat << 'EOF' > build/index.html
+          <!DOCTYPE html>
+          <html lang="es">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+            <title>M-VAVE FM-1 — NujabesBox</title>
+            <style>
+              body { background: #141416; color: #e4e4e7; font-family: monospace; display: flex; flex-direction: column; align-items: center; margin: 0; padding: 16px; touch-action: manipulation; }
+              .chassis { background: #232529; border: 2px solid #3f3f46; border-radius: 14px; padding: 16px; max-width: 420px; width: 100%; box-sizing: border-box; box-shadow: 0 10px 30px rgba(0,0,0,0.6); }
+              .oled { background: #050a0e; border: 3px solid #111; border-radius: 6px; padding: 10px; color: #38bdf8; text-shadow: 0 0 6px rgba(56,189,248,0.5); margin-bottom: 14px; }
+              .oled-row { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+              .oled-big { font-size: 22px; font-weight: bold; margin: 6px 0; color: #7dd3fc; }
+              .steps { display: grid; grid-template-columns: repeat(16, 1fr); gap: 3px; margin-top: 8px; }
+              .step { height: 14px; border: 1px solid #38bdf8; }
+              .step.active { background: #38bdf8; }
+              .step.now { box-shadow: 0 -3px 0 #facc15; }
+              .encoders { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+              .enc { background: #18181b; border: 1px solid #3f3f46; border-radius: 8px; padding: 8px 4px; text-align: center; font-size: 11px; }
+              .enc input { width: 100%; accent-color: #38bdf8; }
+              .controls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+              button { background: #27272a; color: #fff; border: 1px solid #52525b; border-radius: 6px; padding: 10px 6px; font-family: monospace; font-weight: bold; }
+              button:active { background: #0284c7; border-color: #38bdf8; }
+              .keys { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+              .key { aspect-ratio: 1 / 1.25; background: #e4e4e7; color: #18181b; border-radius: 6px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; font-weight: bold; font-size: 12px; user-select: none; }
+              .key:active { background: #38bdf8; color: #000; transform: translateY(2px); }
+              #startBtn { width: 100%; background: #16a34a; border-color: #22c55e; font-size: 15px; margin-bottom: 12px; padding: 12px; }
+            </style>
+          </head>
+          <body>
+            <div class="chassis">
+              <button id="startBtn">▶ ENCENDER AUDIO DEL SINTE</button>
+              <div class="oled">
+                <div class="oled-row"><span id="oledHeader">NUJABES 88BPM ||</span><span id="oledTrack">KICK</span></div>
+                <div class="oled-row" id="oledParams">FLT:55% SWG:62% LF:35%</div>
+                <div class="oled-big" id="oledChord">[CHORD] Fmaj7</div>
+                <div class="steps" id="stepGrid"></div>
+              </div>
+              <div class="encoders">
+                <div class="enc">FILTER<br><input type="range" id="encCut" min="5" max="100" value="55"></div>
+                <div class="enc">SWING<br><input type="range" id="encSwg" min="50" max="72" value="62"></div>
+                <div class="enc">LO-FI<br><input type="range" id="encLof" min="0" max="100" value="35"></div>
+                <div class="enc">BPM<br><input type="range" id="encBpm" min="65" max="120" value="88"></div>
+              </div>
+              <div class="controls">
+                <button id="btnPlay">PLAY / STOP</button>
+                <button id="btnMode">MODE: CHORD</button>
+                <button id="btnDrum">DRUM: KICK</button>
+              </div>
+              <div class="keys" id="keyGrid"></div>
+            </div>
+            __WASM_SCRIPT__
+            <script>
+              let audioCtx = null, wasmReady = false;
+              const modes = ["CHORD", "NOTES", "DRUMS"], drums = ["KICK", "SNARE", "HAT"];
+              let curMode = 0, curDrum = 0;
+              const stepGrid = document.getElementById("stepGrid");
+              for (let i = 0; i < 16; i++) { const d = document.createElement("div"); d.className = "step"; d.id = "st-" + i; stepGrid.appendChild(d); }
+              const keyGrid = document.getElementById("keyGrid");
+              for (let k = 0; k < 16; k++) {
+                const btn = document.createElement("div"); btn.className = "key"; btn.textContent = k + 1;
+                const down = (e) => { e.preventDefault(); if (wasmReady) Module._wasm_key_down(k); };
+                const up   = (e) => { e.preventDefault(); if (wasmReady) Module._wasm_key_up(k); };
+                btn.addEventListener("touchstart", down); btn.addEventListener("touchend", up);
+                btn.addEventListener("mousedown", down); btn.addEventListener("mouseup", up);
+                keyGrid.appendChild(btn);
+              }
+              Module.onRuntimeInitialized = () => { Module._wasm_init(); wasmReady = true; };
+              document.getElementById("startBtn").onclick = () => {
+                if (!audioCtx) {
+                  audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 32000 });
+                  const proc = audioCtx.createScriptProcessor(512, 0, 2);
+                  const bufPtr = Module._malloc(512 * 2 * 2);
+                  proc.onaudioprocess = (e) => {
+                    if (!wasmReady) return;
+                    Module._wasm_process(bufPtr, 512);
+                    const outL = e.outputBuffer.getChannelData(0), outR = e.outputBuffer.getChannelData(1);
+                    const heap16 = new Int16Array(Module.HEAP16.buffer, bufPtr, 1024);
+                    for (let i = 0; i < 512; i++) { outL[i] = heap16[i * 2] / 32768.0; outR[i] = heap16[i * 2 + 1] / 32768.0; }
+                  };
+                  proc.connect(audioCtx.destination);
+                  document.getElementById("startBtn").style.display = "none";
+                }
+              };
+              document.getElementById("encCut").oninput = (e) => wasmReady && Module._wasm_set_param(0, e.target.value / 100);
+              document.getElementById("encSwg").oninput = (e) => wasmReady && Module._wasm_set_param(1, e.target.value / 100);
+              document.getElementById("encLof").oninput = (e) => wasmReady && Module._wasm_set_param(2, e.target.value / 100);
+              document.getElementById("encBpm").oninput = (e) => wasmReady && Module._wasm_set_param(3, parseFloat(e.target.value));
+              document.getElementById("btnPlay").onclick = () => wasmReady && Module._wasm_toggle_play();
+              document.getElementById("btnMode").onclick = () => { if (!wasmReady) return; curMode = (curMode + 1) % 3; Module._wasm_set_mode(curMode); document.getElementById("btnMode").textContent = "MODE: " + modes[curMode]; };
+              document.getElementById("btnDrum").onclick = () => { if (!wasmReady) return; curDrum = (curDrum + 1) % 3; Module._wasm_set_drum(curDrum); document.getElementById("btnDrum").textContent = "DRUM: " + drums[curDrum]; };
+              setInterval(() => {
+                if (!wasmReady) return;
+                const playing = Module._wasm_get_playing(), step = Module._wasm_get_step();
+                const bpm = document.getElementById("encBpm").value, cut = document.getElementById("encCut").value, swg = document.getElementById("encSwg").value, lof = document.getElementById("encLof").value;
+                const chord = UTF8ToString(Module._wasm_get_chord());
+                document.getElementById("oledHeader").textContent = `NUJABES ${bpm}BPM ${playing ? ">" : "||"}`;
+                document.getElementById("oledParams").textContent = `FLT:${cut}% SWG:${swg}% LF:${lof}%`;
+                document.getElementById("oledChord").textContent = `[${modes[curMode]}] ${chord}`;
+                for (let i = 0; i < 16; i++) {
+                  const el = document.getElementById("st-" + i);
+                  el.classList.toggle("now", playing && i === step);
+                  el.classList.toggle("active", Module._wasm_get_step_active(i) === 1);
+                }
+              }, 50);
+            </script>
+          </body>
+          </html>
+          EOF
+
+          emcc build/nujabes_dsp.c build/wasm_bridge.c -O3 \
             -s WASM=1 \
             -s SINGLE_FILE=1 \
             -s EXPORTED_FUNCTIONS='["_malloc","_free"]' \
             -s EXPORTED_RUNTIME_METHODS='["HEAP16","UTF8ToString"]' \
-            -o dist/nujabes.js
+            -o build/nujabes.js
+
           python3 -c '
-          html = open("web/index.html").read()
-          js = open("dist/nujabes.js").read()
-          open("dist/nujabes_fm1.html", "w").write(html.replace("<script src=\"nujabes.js\"></script>", f"<script>{js}</script>"))
+          html = open("build/index.html").read()
+          js = open("build/nujabes.js").read()
+          open("build/nujabes_fm1.html", "w").write(html.replace("__WASM_SCRIPT__", f"<script>{js}</script>"))
           '
 
       - name: Upload Web Emulator Artifact
         uses: actions/upload-artifact@v4
         with:
           name: nujabes_web_synth
-          path: dist/nujabes_fm1.html
+          path: build/nujabes_fm1.html
