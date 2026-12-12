@@ -1,0 +1,36 @@
+name: Build FM-1 Firmware
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install JieLi Toolchain & SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git wget python3
+          git clone https://github.com/fm1-dev/fm1-base.git /opt/fm1-base
+          wget -q https://github.com/fm1-dev/toolchain/releases/latest/download/pi32v2-linux-x64.tar.gz -O /tmp/toolchain.tar.gz
+          sudo tar -xzf /tmp/toolchain.tar.gz -C /opt/
+
+      - name: Compile NujabesBox
+        run: |
+          export PATH="/opt/pi32v2/bin:$PATH"
+          cp -r src /opt/fm1-base/apps/nujabes_box
+          cd /opt/fm1-base/apps/nujabes_box
+          make
+
+      - name: Upload Firmware Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nujabes_box_firmware
+          path: |
+            /opt/fm1-base/apps/nujabes_box/*.bin
+            /opt/fm1-base/apps/nujabes_box/*.fwsc
