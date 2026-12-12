@@ -1,0 +1,640 @@
+name: Deploy NujabesBox FM-1 to GitHub Pages
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate NujabesBox FM-1 Single-File App
+        run: |
+          mkdir -p build
+          cat << 'EOF' > build/index.html
+          <!DOCTYPE html>
+          <html lang="es">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+            <title>M-VAVE FM-1 — NujabesBox v2.3</title>
+            <style>
+              * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+              body {
+                background: #0d0e10; color: #f4f4f5; font-family: 'Courier New', monospace;
+                display: flex; flex-direction: column; align-items: center; justify-content: center;
+                min-height: 100vh; margin: 0; padding: 10px; overflow: hidden;
+              }
+              #powerOverlay {
+                position: fixed; inset: 0; background: rgba(10,10,12,0.94); z-index: 50;
+                display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+              }
+              #startBtn {
+                background: #ea580c; color: #fff; border: 2px solid #fb923c; border-radius: 10px;
+                font-family: inherit; font-size: 16px; font-weight: bold; padding: 16px 28px;
+                box-shadow: 0 0 25px rgba(234,88,12,0.5); cursor: pointer;
+              }
+              .fm1-body {
+                background: linear-gradient(180deg, #27272a 0%, #1c1c1f 100%);
+                border: 3px solid #3f3f46; border-radius: 16px;
+                padding: 14px; width: 100%; max-width: 520px;
+                box-shadow: 0 18px 40px rgba(0,0,0,0.85), inset 0 1px 0 rgba(255,255,255,0.12);
+              }
+              .brand-bar {
+                display: flex; justify-content: space-between; align-items: center;
+                font-size: 11px; font-weight: bold; letter-spacing: 1px; color: #a1a1aa;
+                margin-bottom: 10px; padding: 0 4px;
+              }
+              .brand-bar span.accent { color: #f97316; }
+
+              .top-deck {
+                display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px;
+                align-items: center; margin-bottom: 14px;
+              }
+              .oled-bezel {
+                background: #090a0c; border: 3px solid #121316; border-radius: 8px;
+                padding: 6px; box-shadow: inset 0 2px 8px #000;
+              }
+              .oled {
+                background: #02080d; border: 1px solid #0c4a6e; border-radius: 4px;
+                padding: 7px 8px; color: #38bdf8; text-shadow: 0 0 5px rgba(56,189,248,0.55);
+                height: 108px; display: flex; flex-direction: column; justify-content: space-between;
+              }
+              .oled-r1 { display: flex; justify-content: space-between; font-size: 11px; font-weight: bold; border-bottom: 1px solid #082f49; padding-bottom: 2px; }
+              .oled-r2 { display: flex; justify-content: space-between; align-items: center; }
+              .oled-big { font-size: 18px; font-weight: bold; color: #e0f2fe; }
+              .oled-tag { font-size: 10px; background: #0369a1; color: #fff; padding: 1px 4px; border-radius: 2px; }
+              .oled-tag.rec { background: #dc2626; }
+              .oled-r3 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; font-size: 9px; color: #7dd3fc; text-align: center; }
+              .oled-r3 div { background: rgba(12,74,110,0.35); padding: 2px 1px; border-radius: 2px; }
+              .vu-bar { height: 4px; background: #082f49; border-radius: 2px; overflow: hidden; margin: 2px 0; }
+              .vu-fill { height: 100%; width: 0%; background: #38bdf8; }
+              .steps { display: grid; grid-template-columns: repeat(16, 1fr); gap: 2px; }
+              .step { height: 8px; border: 1px solid #0284c7; }
+              .step.on { background: #38bdf8; }
+              .step.now { background: #facc15; border-color: #facc15; }
+
+              .encoders-deck {
+                display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
+                background: #161618; border: 1px solid #2e2e32; border-radius: 10px; padding: 8px;
+              }
+              .knob-wrap { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+              .knob {
+                width: 42px; height: 42px; border-radius: 50%;
+                background: radial-gradient(circle at 35% 35%, #52525b, #18181b 75%);
+                border: 2px solid #71717a; position: relative; cursor: ns-resize;
+                box-shadow: 0 4px 8px rgba(0,0,0,0.7);
+              }
+              .knob::after {
+                content: ''; position: absolute; top: 4px; left: 50%; width: 3px; height: 12px;
+                background: #f97316; border-radius: 2px; transform: translateX(-50%);
+              }
+              .knob-lbl { font-size: 9px; font-weight: bold; color: #d4d4d8; letter-spacing: 0.5px; }
+
+              .func-row {
+                display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px;
+                margin-bottom: 14px; padding: 8px 6px;
+                background: #141416; border-radius: 10px; border: 1px solid #2c2c30;
+              }
+              .f-btn { display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; }
+              .f-cap {
+                width: 100%; height: 28px; border-radius: 5px;
+                background: #3f3f46; border: 1px solid #52525b; border-bottom: 3px solid #18181b;
+                display: flex; align-items: center; justify-content: center;
+                font-size: 10px; font-weight: bold; color: #f4f4f5;
+              }
+              .f-btn:active .f-cap { transform: translateY(2px); border-bottom-width: 1px; background: #52525b; }
+              .f-btn.play .f-cap { background: #15803d; border-color: #22c55e; }
+              .f-btn.rec .f-cap { background: #991b1b; border-color: #ef4444; }
+              .f-btn.rec.lit .f-cap { background: #ef4444; box-shadow: 0 0 10px #ef4444; }
+              .f-sub { font-size: 8px; color: #a1a1aa; font-weight: bold; }
+
+              .keyboard-deck {
+                background: #121214; border: 2px solid #27272a; border-radius: 10px;
+                padding: 10px 8px; display: flex; flex-direction: column; gap: 8px;
+              }
+              .key-row-top { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; padding: 0 14px; }
+              .key-row-bot { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+              .key {
+                height: 44px; border-radius: 6px; font-weight: bold; font-size: 11px;
+                display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+                padding-bottom: 5px; cursor: pointer;
+              }
+              .key.white {
+                background: linear-gradient(180deg, #f4f4f5 0%, #d4d4d8 100%);
+                color: #18181b; border: 1px solid #a1a1aa; border-bottom: 4px solid #71717a;
+              }
+              .key.orange {
+                background: linear-gradient(180deg, #fb923c 0%, #ea580c 100%);
+                color: #fff; border: 1px solid #fdba74; border-bottom: 4px solid #9a3412;
+              }
+              .key.pressed { transform: translateY(3px); border-bottom-width: 1px; filter: brightness(1.15); box-shadow: 0 0 10px rgba(249,115,22,0.7); }
+            </style>
+          </head>
+          <body>
+            <div id="powerOverlay">
+              <div style="color:#a1a1aa;font-size:13px;">M-VAVE FM-1 • NUJABES DSP v2.3</div>
+              <button id="startBtn">⏻ POWER ON / AUDIO</button>
+            </div>
+
+            <div class="fm1-body">
+              <div class="brand-bar">
+                <span>M-VAVE <span class="accent">FM-1</span></span>
+                <span id="audioLed">AUDIO: OFF</span>
+              </div>
+
+              <div class="top-deck">
+                <div class="oled-bezel">
+                  <div class="oled">
+                    <div class="oled-r1">
+                      <span id="uiTrk">4:CHD</span>
+                      <span id="uiBpm">89 BPM</span>
+                      <span id="uiPage">P1:MAIN</span>
+                    </div>
+                    <div class="oled-r2">
+                      <span class="oled-big" id="uiStatus">Fmaj9</span>
+                      <span class="oled-tag" id="uiMode">PLAY</span>
+                    </div>
+                    <div class="vu-bar"><div class="vu-fill" id="vuFill"></div></div>
+                    <div class="oled-r3">
+                      <div id="pVal0">CUT:62</div>
+                      <div id="pVal1">RES:22</div>
+                      <div id="pVal2">SWG:63</div>
+                      <div id="pVal3">BPM:89</div>
+                    </div>
+                    <div class="steps" id="stepGrid"></div>
+                  </div>
+                </div>
+
+                <div class="encoders-deck">
+                  <div class="knob-wrap"><div class="knob" id="knob0"></div><div class="knob-lbl" id="klbl0">CUTOFF</div></div>
+                  <div class="knob-wrap"><div class="knob" id="knob1"></div><div class="knob-lbl" id="klbl1">RESO</div></div>
+                  <div class="knob-wrap"><div class="knob" id="knob2"></div><div class="knob-lbl" id="klbl2">SWING</div></div>
+                  <div class="knob-wrap"><div class="knob" id="knob3"></div><div class="knob-lbl" id="klbl3">BPM</div></div>
+                </div>
+              </div>
+
+              <div class="func-row">
+                <div class="f-btn" id="btnPage"><div class="f-cap">PAGE</div><div class="f-sub">PARAM</div></div>
+                <div class="f-btn" id="btnTrack"><div class="f-cap">TRK</div><div class="f-sub">1-4</div></div>
+                <div class="f-btn" id="btnOctDn"><div class="f-cap">OCT-</div><div class="f-sub" id="octLbl">0</div></div>
+                <div class="f-btn" id="btnOctUp"><div class="f-cap">OCT+</div><div class="f-sub">SHIFT</div></div>
+                <div class="f-btn rec" id="btnRec"><div class="f-cap">REC</div><div class="f-sub">STEP</div></div>
+                <div class="f-btn play" id="btnPlay"><div class="f-cap">▶/■</div><div class="f-sub">RUN</div></div>
+              </div>
+
+              <div class="keyboard-deck">
+                <div class="key-row-top" id="keysTop"></div>
+                <div class="key-row-bot" id="keysBot"></div>
+              </div>
+            </div>
+
+            <script>
+              const SR = 32000;
+              const WT_SIZE = 256;
+              const DELAY_LEN = 16000;
+              const rhodesWT = new Float32Array(WT_SIZE);
+              for (let i = 0; i < WT_SIZE; i++) {
+                const p = (2 * Math.PI * i) / WT_SIZE;
+                rhodesWT[i] = Math.sin(p)*0.72 + Math.sin(2*p)*0.18 + Math.sin(3*p)*0.07 + Math.sin(4*p)*0.03;
+              }
+
+              const SCALE_NOTES = [50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 74, 76];
+              const JAZZ_CHORDS = [
+                [50,57,60,64], [52,59,62,67], [53,60,64,67], [55,60,64,69],
+                [57,64,67,71], [58,62,65,69], [48,55,59,62], [50,53,57,60],
+                [53,57,60,64], [52,55,59,62], [45,52,55,60], [46,53,57,60],
+                [48,55,58,62], [50,56,60,63], [55,59,62,65], [50,57,60,64]
+              ];
+              const CHORD_NAMES = ["Dm9","Em7","Fmaj9","G13sus","Am9","Bbmaj7","Cmaj9","Dm7","Fmaj7","Em7b5","Am7b13","Bbmaj9","C9sus","Dm7b5","G7","Dm9"];
+              const NOTE_NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+
+              const eng = {
+                cutoff: 0.62, resonance: 0.22, swing: 0.63, bpm: 89,
+                chorusMix: 0.35, delayMix: 0.24, lofiAmt: 0.30, drive: 0.25,
+                vol: [0.85, 0.80, 0.90, 0.78],
+                attack: 0.02, release: 0.65, tine: 0.55, delayFb: 0.38,
+                playing: true, recMode: false, step: 0, sampleCnt: 0,
+                track: 3, oct: 0, status: "Fmaj9", peak: 0,
+                seq: [
+                  [-1,-1,9,-1, 11,-1,-1,-1, -1,-1,7,-1, 6,-1,-1,-1],
+                  [2,-1,-1,4, -1,-1,1,-1, 0,-1,-1,2, -1,-1,6,-1],
+                  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0],
+                  [2,-1,-1,-1, -1,-1,1,-1, 0,-1,-1,-1, -1,-1,6,-1]
+                ],
+                drumBits: [0x05,0x00,0x04,0x00, 0x06,0x00,0x04,0x01, 0x04,0x00,0x05,0x00, 0x06,0x00,0x08,0x04]
+              };
+
+              const voices = Array.from({length: 6}, () => ({active:false, owner:255, src:0, freq:440, ph:0, tph:0, env:0, tenv:0, held:false}));
+              let nextV = 0;
+              const bass = {active:false, owner:255, freq:110, ph:0, env:0, lp:0};
+              const drums = {kEnv:0, kPh:0, kClk:0, sEnv:0, sPh:0, hEnv:0, hHp:0, oEnv:0};
+              const dlyL = new Float32Array(DELAY_LEN), dlyR = new Float32Array(DELAY_LEN);
+              let dlyIdx = 0, chLfo = 0, svfLL = 0, svfBL = 0, svfLR = 0, svfBR = 0, rng = 0x9E3779B9;
+
+              function frand() {
+                rng ^= rng << 13; rng ^= rng >>> 17; rng ^= rng << 5;
+                return ((rng & 0xFFFF) / 32768.0) - 1.0;
+              }
+              function midiFreq(n) {
+                n = Math.max(12, Math.min(115, n));
+                return 440.0 * Math.pow(2.0, (n - 69) / 12.0);
+              }
+              function trigPoly(note, owner, src) {
+                const v = voices[nextV];
+                nextV = (nextV + 1) % 6;
+                v.active = true; v.owner = owner; v.src = src;
+                v.freq = midiFreq(note); v.ph = 0; v.tph = 0;
+                v.env = eng.attack < 0.05 ? 1.0 : 0.05;
+                v.tenv = 1.0; v.held = true;
+              }
+              function trigBass(note, owner) {
+                bass.active = true; bass.owner = owner;
+                bass.freq = midiFreq(note - 12); bass.env = 1.0;
+              }
+              function trigDrumPad(k) {
+                const d = k % 4;
+                if (d === 0) { drums.kEnv = 1; drums.kPh = 0; drums.kClk = 1; eng.status = "KICK"; }
+                if (d === 1) { drums.sEnv = 1; drums.sPh = 0; eng.status = "SNARE"; }
+                if (d === 2) { drums.hEnv = 1; eng.status = "CL-HAT"; }
+                if (d === 3) { drums.oEnv = 1; eng.status = "OP-HAT"; }
+              }
+
+              function keyDown(k) {
+                if (eng.recMode) {
+                  if (eng.track === 2) {
+                    const cur = eng.drumBits[k];
+                    if (cur === 0) { eng.drumBits[k] = 1; eng.status = "STEP:KICK"; }
+                    else if (cur === 1) { eng.drumBits[k] = 2; eng.status = "STEP:SNARE"; }
+                    else if (cur === 2) { eng.drumBits[k] = 4; eng.status = "STEP:HAT"; }
+                    else if (cur === 4) { eng.drumBits[k] = 8; eng.status = "STEP:OHAT"; }
+                    else { eng.drumBits[k] = 0; eng.status = "STEP:OFF"; }
+                  } else {
+                    if (eng.seq[eng.track][k] !== -1) { eng.seq[eng.track][k] = -1; eng.status = "STEP:OFF"; }
+                    else { eng.seq[eng.track][k] = k; eng.status = "STEP:ON"; }
+                  }
+                  return;
+                }
+                const oct = eng.oct * 12;
+                if (eng.track === 3) {
+                  eng.status = CHORD_NAMES[k];
+                  for (let i = 0; i < 4; i++) trigPoly(JAZZ_CHORDS[k][i] + oct, k, 3);
+                } else if (eng.track === 0) {
+                  const n = SCALE_NOTES[k] + oct;
+                  eng.status = NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
+                  trigPoly(n, k, 0);
+                } else if (eng.track === 1) {
+                  const n = SCALE_NOTES[k] + oct;
+                  eng.status = NOTE_NAMES[(n - 12) % 12] + (Math.floor((n - 12) / 12) - 1);
+                  trigBass(n, k);
+                } else if (eng.track === 2) {
+                  trigDrumPad(k);
+                }
+              }
+
+              function keyUp(k) {
+                for (let i = 0; i < 6; i++) if (voices[i].owner === k) voices[i].held = false;
+                if (bass.owner === k) bass.env *= 0.4;
+              }
+
+              function stepSeq() {
+                const s = eng.step;
+                const db = eng.drumBits[s];
+                if (db & 1) { drums.kEnv = 1; drums.kPh = 0; drums.kClk = 1; }
+                if (db & 2) { drums.sEnv = 1; drums.sPh = 0; }
+                if (db & 4) { drums.hEnv = 1; }
+                if (db & 8) { drums.oEnv = 1; }
+
+                const ci = eng.seq[3][s];
+                if (ci >= 0) {
+                  if (!eng.recMode && eng.track === 3) eng.status = CHORD_NAMES[ci];
+                  for (let i = 0; i < 4; i++) trigPoly(JAZZ_CHORDS[ci][i], 250, 3);
+                }
+                const ri = eng.seq[0][s];
+                if (ri >= 0) trigPoly(SCALE_NOTES[ri] + 12, 251, 0);
+                const bi = eng.seq[1][s];
+                if (bi >= 0) trigBass(SCALE_NOTES[bi], 252);
+
+                eng.step = (s + 1) % 16;
+              }
+
+              function processAudio(outL, outR) {
+                const frames = outL.length;
+                const baseStep = Math.floor((SR * 60) / (eng.bpm * 4));
+                const dlySmp = Math.min(DELAY_LEN - 1, Math.floor((SR * 45) / eng.bpm));
+                const relCoef = 0.99975 + (eng.release * 0.00022);
+                let pk = 0;
+
+                for (let n = 0; n < frames; n++) {
+                  if (eng.playing) {
+                    const odd = (eng.step % 2) === 1;
+                    const sw = odd ? (2.0 * (1.0 - eng.swing)) : (2.0 * eng.swing);
+                    if (++eng.sampleCnt >= Math.floor(baseStep * sw)) {
+                      eng.sampleCnt = 0;
+                      stepSeq();
+                    }
+                  }
+
+                  let rhd = 0;
+                  for (let i = 0; i < 6; i++) {
+                    const v = voices[i];
+                    if (!v.active) continue;
+                    const dt = v.freq / SR;
+                    v.ph += dt; if (v.ph >= 1) v.ph -= 1;
+                    v.tph += dt * 11; if (v.tph >= 1) v.tph -= 1;
+                    const body = rhodesWT[(v.ph * WT_SIZE) | 0];
+                    const tine = Math.sin(2 * Math.PI * v.tph) * v.tenv * (eng.tine * 0.35);
+                    const tv = (v.src === 3) ? eng.vol[3] : eng.vol[0];
+                    rhd += (body + tine) * v.env * tv * 0.25;
+                    if (v.held && v.env < 1) {
+                      v.env = Math.min(1, v.env + (1 - eng.attack) * 0.01 + 0.0005);
+                    } else {
+                      v.env *= relCoef;
+                    }
+                    v.tenv *= 0.9988;
+                    if (v.env < 0.002) v.active = false;
+                  }
+
+                  let bOut = 0;
+                  if (bass.active && bass.env > 0.002) {
+                    bass.ph += bass.freq / SR; if (bass.ph >= 1) bass.ph -= 1;
+                    const raw = ((2 * bass.ph - 1) * 0.45) + (Math.sin(2 * Math.PI * bass.ph) * 0.65);
+                    bass.lp += 0.08 * (raw - bass.lp);
+                    bOut = bass.lp * bass.env * eng.vol[1] * 0.48;
+                    bass.env *= 0.99965;
+                  }
+
+                  let drm = 0;
+                  if (drums.kEnv > 0.001) {
+                    const kf = 46 + 130 * Math.pow(drums.kEnv, 4);
+                    drums.kPh += kf / SR; if (drums.kPh >= 1) drums.kPh -= 1;
+                    drm += (Math.sin(2 * Math.PI * drums.kPh) + frand() * drums.kClk * 0.25) * drums.kEnv * 0.68;
+                    drums.kEnv *= 0.9990; drums.kClk *= 0.985;
+                  }
+                  if (drums.sEnv > 0.001) {
+                    drums.sPh += 190 / SR; if (drums.sPh >= 1) drums.sPh -= 1;
+                    drm += (Math.sin(2 * Math.PI * drums.sPh) * 0.4 + frand() * 0.7) * drums.sEnv * 0.50;
+                    drums.sEnv *= 0.9985;
+                  }
+                  if (drums.hEnv > 0.001) {
+                    const nr = frand(); const hp = nr - drums.hHp; drums.hHp = nr * 0.7;
+                    drm += hp * drums.hEnv * 0.24; drums.hEnv *= 0.9955;
+                  }
+                  if (drums.oEnv > 0.001) {
+                    drm += frand() * drums.oEnv * 0.16; drums.oEnv *= 0.9992;
+                  }
+                  drm *= eng.vol[2];
+
+                  let vinyl = 0;
+                  if (eng.lofiAmt > 0.05) {
+                    const r = frand();
+                    if (r > 0.9965) vinyl = (r - 0.9965) * 32 * eng.lofiAmt;
+                    vinyl += frand() * 0.003 * eng.lofiAmt;
+                  }
+
+                  const dry = rhd + bOut + drm + vinyl;
+                  chLfo += 1.4 / SR; if (chLfo >= 1) chLfo -= 1;
+                  const ms = Math.sin(2 * Math.PI * chLfo);
+                  const cL = (dlyIdx + DELAY_LEN - ((380 + ms * 90) | 0)) % DELAY_LEN;
+                  const cR = (dlyIdx + DELAY_LEN - ((420 - ms * 90) | 0)) % DELAY_LEN;
+                  const dT = (dlyIdx + DELAY_LEN - dlySmp) % DELAY_LEN;
+
+                  const wL = dry + dlyL[cL] * eng.chorusMix * 0.45 + dlyR[dT] * eng.delayMix;
+                  const wR = dry + dlyR[cR] * eng.chorusMix * 0.45 + dlyL[dT] * eng.delayMix;
+                  dlyL[dlyIdx] = dry + dlyR[dT] * eng.delayFb;
+                  dlyR[dlyIdx] = dry + dlyL[dT] * eng.delayFb;
+                  dlyIdx = (dlyIdx + 1) % DELAY_LEN;
+
+                  const f = 2 * Math.sin(Math.PI * (eng.cutoff * 0.42 + 0.02));
+                  const q = 1 - (eng.resonance * 0.85);
+                  svfLL += f * svfBL; svfBL += f * (wL - svfLL - q * svfBL);
+                  svfLR += f * svfBR; svfBR += f * (wR - svfLR - q * svfBR);
+
+                  let oL = svfLL, oR = svfLR;
+                  if (eng.lofiAmt > 0.2) {
+                    const st = 256 - (eng.lofiAmt * 180);
+                    oL = Math.floor(oL * st) / st;
+                    oR = Math.floor(oR * st) / st;
+                  }
+                  const drv = 1 + (eng.drive * 2.2);
+                  oL = Math.tanh(oL * drv);
+                  oR = Math.tanh(oR * drv);
+                  if (Math.abs(oL) > pk) pk = Math.abs(oL);
+
+                  outL[n] = oL;
+                  outR[n] = oR;
+                }
+                eng.peak = pk;
+              }
+
+              let audioCtx = null, curPage = 0;
+              const trkNames = ["1:RHD", "2:BAS", "3:DRM", "4:CHD"];
+              const pageNames = ["P1:MAIN", "P2:FX", "P3:MIX", "P4:ENV"];
+              const pageCfg = [
+                [ {l:"CUTOFF",sh:"CUT",min:5,max:100,v:62,s:0.01}, {l:"RESO",sh:"RES",min:0,max:95,v:22,s:0.01}, {l:"SWING",sh:"SWG",min:50,max:75,v:63,s:0.01}, {l:"BPM",sh:"BPM",min:65,max:115,v:89,s:1} ],
+                [ {l:"CHORUS",sh:"CHR",min:0,max:100,v:35,s:0.01}, {l:"DELAY",sh:"DLY",min:0,max:90,v:24,s:0.01}, {l:"LO-FI",sh:"LOF",min:0,max:100,v:30,s:0.01}, {l:"DRIVE",sh:"DRV",min:0,max:100,v:25,s:0.01} ],
+                [ {l:"VOL RHD",sh:"RHD",min:0,max:100,v:85,s:0.01}, {l:"VOL BAS",sh:"BAS",min:0,max:100,v:80,s:0.01}, {l:"VOL DRM",sh:"DRM",min:0,max:100,v:90,s:0.01}, {l:"VOL CHD",sh:"CHD",min:0,max:100,v:78,s:0.01} ],
+                [ {l:"ATTACK",sh:"ATK",min:1,max:100,v:2,s:0.01}, {l:"RELEASE",sh:"REL",min:5,max:100,v:65,s:0.01}, {l:"TINE",sh:"TIN",min:0,max:100,v:55,s:0.01}, {l:"DLY FB",sh:"FBK",min:0,max:85,v:38,s:0.01} ]
+              ];
+
+              async function ensureAudio() {
+                if (!audioCtx) {
+                  const AC = window.AudioContext || window.webkitAudioContext;
+                  audioCtx = new AC();
+
+                  const osc = audioCtx.createOscillator();
+                  const g = audioCtx.createGain();
+                  g.gain.value = 0.0001;
+                  osc.connect(g);
+                  g.connect(audioCtx.destination);
+                  osc.start();
+
+                  const bufSize = 2048;
+                  let nextTime = audioCtx.currentTime + 0.05;
+                  setInterval(() => {
+                    if (audioCtx.state !== "running") return;
+                    while (nextTime < audioCtx.currentTime + 0.15) {
+                      const abuf = audioCtx.createBuffer(2, bufSize, SR);
+                      processAudio(abuf.getChannelData(0), abuf.getChannelData(1));
+                      const src = audioCtx.createBufferSource();
+                      src.buffer = abuf;
+                      src.connect(audioCtx.destination);
+                      src.start(nextTime);
+                      nextTime += bufSize / SR;
+                    }
+                  }, 25);
+                }
+                if (audioCtx.state === "suspended") await audioCtx.resume();
+                document.getElementById("audioLed").textContent = "AUDIO: " + audioCtx.state.toUpperCase();
+                document.getElementById("audioLed").style.color = audioCtx.state === "running" ? "#4ade80" : "#facc15";
+              }
+
+              document.getElementById("startBtn").onclick = async () => {
+                await ensureAudio();
+                document.getElementById("powerOverlay").style.display = "none";
+              };
+
+              const stepGrid = document.getElementById("stepGrid");
+              for (let i = 0; i < 16; i++) {
+                const d = document.createElement("div"); d.className = "step"; d.id = "st-" + i;
+                stepGrid.appendChild(d);
+              }
+
+              function makeKey(idx, isTop) {
+                const el = document.createElement("div");
+                el.className = "key " + (isTop ? "orange" : "white");
+                el.textContent = idx + 1;
+                const press = (e) => {
+                  e.preventDefault(); ensureAudio();
+                  el.classList.add("pressed"); keyDown(idx);
+                };
+                const release = (e) => {
+                  e.preventDefault();
+                  el.classList.remove("pressed"); keyUp(idx);
+                };
+                el.addEventListener("touchstart", press, {passive:false});
+                el.addEventListener("touchend", release, {passive:false});
+                el.addEventListener("touchcancel", release, {passive:false});
+                el.addEventListener("mousedown", press);
+                el.addEventListener("mouseup", release);
+                el.addEventListener("mouseleave", release);
+                return el;
+              }
+              const keysTop = document.getElementById("keysTop");
+              const keysBot = document.getElementById("keysBot");
+              for (let i = 0; i < 8; i++) keysBot.appendChild(makeKey(i, false));
+              for (let i = 8; i < 16; i++) keysTop.appendChild(makeKey(i, true));
+
+              function updateKnobVisual(idx) {
+                const c = pageCfg[curPage][idx];
+                const deg = -135 + ((c.v - c.min) / (c.max - c.min)) * 270;
+                document.getElementById("knob" + idx).style.transform = `rotate(${deg}deg)`;
+                document.getElementById("klbl" + idx).textContent = c.l;
+                document.getElementById("pVal" + idx).textContent = `${c.sh}:${Math.round(c.v)}`;
+              }
+
+              function applyEnc(idx, newVal) {
+                const c = pageCfg[curPage][idx];
+                c.v = Math.max(c.min, Math.min(c.max, newVal));
+                updateKnobVisual(idx);
+                const val = c.v * c.s;
+                if (curPage === 0) {
+                  if (idx === 0) eng.cutoff = val;
+                  if (idx === 1) eng.resonance = val;
+                  if (idx === 2) eng.swing = val;
+                  if (idx === 3) eng.bpm = Math.round(val);
+                } else if (curPage === 1) {
+                  if (idx === 0) eng.chorusMix = val;
+                  if (idx === 1) eng.delayMix = val;
+                  if (idx === 2) eng.lofiAmt = val;
+                  if (idx === 3) eng.drive = val;
+                } else if (curPage === 2) {
+                  eng.vol[idx] = val;
+                } else if (curPage === 3) {
+                  if (idx === 0) eng.attack = val;
+                  if (idx === 1) eng.release = val;
+                  if (idx === 2) eng.tine = val;
+                  if (idx === 3) eng.delayFb = val;
+                }
+              }
+
+              for (let i = 0; i < 4; i++) {
+                updateKnobVisual(i);
+                const kEl = document.getElementById("knob" + i);
+                let dragging = false, startY = 0, startV = 0;
+                const onStart = (y) => { ensureAudio(); dragging = true; startY = y; startV = pageCfg[curPage][i].v; };
+                const onMove = (y) => {
+                  if (!dragging) return;
+                  const c = pageCfg[curPage][i];
+                  applyEnc(i, startV + ((startY - y) / 110) * (c.max - c.min));
+                };
+                const onEnd = () => { dragging = false; };
+                kEl.addEventListener("touchstart", (e) => { e.preventDefault(); onStart(e.touches[0].clientY); }, {passive:false});
+                window.addEventListener("touchmove", (e) => { if (dragging) onMove(e.touches[0].clientY); }, {passive:true});
+                window.addEventListener("touchend", onEnd);
+                kEl.addEventListener("mousedown", (e) => { e.preventDefault(); onStart(e.clientY); });
+                window.addEventListener("mousemove", (e) => { if (dragging) onMove(e.clientY); });
+                window.addEventListener("mouseup", onEnd);
+              }
+
+              document.getElementById("btnPage").onclick = () => {
+                ensureAudio();
+                curPage = (curPage + 1) % 4;
+                document.getElementById("uiPage").textContent = pageNames[curPage];
+                for (let i = 0; i < 4; i++) updateKnobVisual(i);
+              };
+              document.getElementById("btnTrack").onclick = () => {
+                ensureAudio();
+                eng.track = (eng.track + 1) % 4;
+                document.getElementById("uiTrk").textContent = trkNames[eng.track];
+              };
+              document.getElementById("btnOctDn").onclick = () => {
+                ensureAudio();
+                eng.oct = Math.max(-2, eng.oct - 1);
+                document.getElementById("octLbl").textContent = eng.oct;
+              };
+              document.getElementById("btnOctUp").onclick = () => {
+                ensureAudio();
+                eng.oct = Math.min(2, eng.oct + 1);
+                document.getElementById("octLbl").textContent = eng.oct;
+              };
+              document.getElementById("btnRec").onclick = () => {
+                ensureAudio();
+                eng.recMode = !eng.recMode;
+                document.getElementById("btnRec").classList.toggle("lit", eng.recMode);
+              };
+              document.getElementById("btnPlay").onclick = () => {
+                ensureAudio();
+                eng.playing = !eng.playing;
+                if (eng.playing) { eng.step = 0; eng.sampleCnt = 0; }
+              };
+
+              setInterval(() => {
+                document.getElementById("uiBpm").textContent = `${eng.bpm} BPM`;
+                document.getElementById("uiStatus").textContent = eng.status;
+                document.getElementById("vuFill").style.width = Math.min(100, Math.round(eng.peak * 100)) + "%";
+                const tag = document.getElementById("uiMode");
+                if (eng.recMode) { tag.textContent = "REC"; tag.className = "oled-tag rec"; }
+                else if (eng.playing) { tag.textContent = "PLAY"; tag.className = "oled-tag"; }
+                else { tag.textContent = "STOP"; tag.className = "oled-tag"; }
+
+                for (let i = 0; i < 16; i++) {
+                  const el = document.getElementById("st-" + i);
+                  el.classList.toggle("now", eng.playing && i === eng.step);
+                  const active = (eng.track === 2) ? (eng.drumBits[i] !== 0) : (eng.seq[eng.track][i] !== -1);
+                  el.classList.toggle("on", active);
+                }
+              }, 50);
+            </script>
+          </body>
+          </html>
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
