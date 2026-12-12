@@ -27,7 +27,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-            <title>M-VAVE FM-1 — NujabesBox v2.3</title>
+            <title>M-VAVE FM-1 — NujabesBox v2.4</title>
             <style>
               * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
               body {
@@ -143,7 +143,7 @@ jobs:
           </head>
           <body>
             <div id="powerOverlay">
-              <div style="color:#a1a1aa;font-size:13px;">M-VAVE FM-1 • NUJABES DSP v2.3</div>
+              <div style="color:#a1a1aa;font-size:13px;">M-VAVE FM-1 • NUJABES DSP v2.4</div>
               <button id="startBtn">⏻ POWER ON / AUDIO</button>
             </div>
 
@@ -200,9 +200,9 @@ jobs:
             </div>
 
             <script>
-              const SR = 32000;
+              let SR = 44100;
               const WT_SIZE = 256;
-              const DELAY_LEN = 16000;
+              const DELAY_LEN = 32768;
               const rhodesWT = new Float32Array(WT_SIZE);
               for (let i = 0; i < WT_SIZE; i++) {
                 const p = (2 * Math.PI * i) / WT_SIZE;
@@ -332,8 +332,11 @@ jobs:
                 const frames = outL.length;
                 const baseStep = Math.floor((SR * 60) / (eng.bpm * 4));
                 const dlySmp = Math.min(DELAY_LEN - 1, Math.floor((SR * 45) / eng.bpm));
-                const relCoef = 0.99975 + (eng.release * 0.00022);
+                const relCoef = Math.pow(0.99975 + (eng.release * 0.00022), 32000 / SR);
                 let pk = 0;
+
+                const f = Math.min(0.75, 2.0 * Math.sin(Math.PI * (eng.cutoff * 0.22 + 0.01)));
+                const q = Math.max(0.25, 1.0 - (eng.resonance * 0.72));
 
                 for (let n = 0; n < frames; n++) {
                   if (eng.playing) {
@@ -355,13 +358,13 @@ jobs:
                     const body = rhodesWT[(v.ph * WT_SIZE) | 0];
                     const tine = Math.sin(2 * Math.PI * v.tph) * v.tenv * (eng.tine * 0.35);
                     const tv = (v.src === 3) ? eng.vol[3] : eng.vol[0];
-                    rhd += (body + tine) * v.env * tv * 0.25;
+                    rhd += (body + tine) * v.env * tv * 0.28;
                     if (v.held && v.env < 1) {
-                      v.env = Math.min(1, v.env + (1 - eng.attack) * 0.01 + 0.0005);
+                      v.env = Math.min(1, v.env + (1 - eng.attack) * 0.008 + 0.0004);
                     } else {
                       v.env *= relCoef;
                     }
-                    v.tenv *= 0.9988;
+                    v.tenv *= 0.9991;
                     if (v.env < 0.002) v.active = false;
                   }
 
@@ -369,56 +372,58 @@ jobs:
                   if (bass.active && bass.env > 0.002) {
                     bass.ph += bass.freq / SR; if (bass.ph >= 1) bass.ph -= 1;
                     const raw = ((2 * bass.ph - 1) * 0.45) + (Math.sin(2 * Math.PI * bass.ph) * 0.65);
-                    bass.lp += 0.08 * (raw - bass.lp);
-                    bOut = bass.lp * bass.env * eng.vol[1] * 0.48;
-                    bass.env *= 0.99965;
+                    bass.lp += 0.06 * (raw - bass.lp);
+                    bOut = bass.lp * bass.env * eng.vol[1] * 0.52;
+                    bass.env *= 0.99975;
                   }
 
                   let drm = 0;
                   if (drums.kEnv > 0.001) {
                     const kf = 46 + 130 * Math.pow(drums.kEnv, 4);
                     drums.kPh += kf / SR; if (drums.kPh >= 1) drums.kPh -= 1;
-                    drm += (Math.sin(2 * Math.PI * drums.kPh) + frand() * drums.kClk * 0.25) * drums.kEnv * 0.68;
-                    drums.kEnv *= 0.9990; drums.kClk *= 0.985;
+                    drm += (Math.sin(2 * Math.PI * drums.kPh) + frand() * drums.kClk * 0.25) * drums.kEnv * 0.72;
+                    drums.kEnv *= 0.9993; drums.kClk *= 0.988;
                   }
                   if (drums.sEnv > 0.001) {
                     drums.sPh += 190 / SR; if (drums.sPh >= 1) drums.sPh -= 1;
-                    drm += (Math.sin(2 * Math.PI * drums.sPh) * 0.4 + frand() * 0.7) * drums.sEnv * 0.50;
-                    drums.sEnv *= 0.9985;
+                    drm += (Math.sin(2 * Math.PI * drums.sPh) * 0.4 + frand() * 0.7) * drums.sEnv * 0.55;
+                    drums.sEnv *= 0.9989;
                   }
                   if (drums.hEnv > 0.001) {
                     const nr = frand(); const hp = nr - drums.hHp; drums.hHp = nr * 0.7;
-                    drm += hp * drums.hEnv * 0.24; drums.hEnv *= 0.9955;
+                    drm += hp * drums.hEnv * 0.26; drums.hEnv *= 0.9968;
                   }
                   if (drums.oEnv > 0.001) {
-                    drm += frand() * drums.oEnv * 0.16; drums.oEnv *= 0.9992;
+                    drm += frand() * drums.oEnv * 0.18; drums.oEnv *= 0.9994;
                   }
                   drm *= eng.vol[2];
 
                   let vinyl = 0;
                   if (eng.lofiAmt > 0.05) {
                     const r = frand();
-                    if (r > 0.9965) vinyl = (r - 0.9965) * 32 * eng.lofiAmt;
+                    if (r > 0.9975) vinyl = (r - 0.9975) * 35 * eng.lofiAmt;
                     vinyl += frand() * 0.003 * eng.lofiAmt;
                   }
 
                   const dry = rhd + bOut + drm + vinyl;
                   chLfo += 1.4 / SR; if (chLfo >= 1) chLfo -= 1;
                   const ms = Math.sin(2 * Math.PI * chLfo);
-                  const cL = (dlyIdx + DELAY_LEN - ((380 + ms * 90) | 0)) % DELAY_LEN;
-                  const cR = (dlyIdx + DELAY_LEN - ((420 - ms * 90) | 0)) % DELAY_LEN;
+                  const cL = (dlyIdx + DELAY_LEN - ((520 + ms * 120) | 0)) % DELAY_LEN;
+                  const cR = (dlyIdx + DELAY_LEN - ((580 - ms * 120) | 0)) % DELAY_LEN;
                   const dT = (dlyIdx + DELAY_LEN - dlySmp) % DELAY_LEN;
 
                   const wL = dry + dlyL[cL] * eng.chorusMix * 0.45 + dlyR[dT] * eng.delayMix;
                   const wR = dry + dlyR[cR] * eng.chorusMix * 0.45 + dlyL[dT] * eng.delayMix;
-                  dlyL[dlyIdx] = dry + dlyR[dT] * eng.delayFb;
-                  dlyR[dlyIdx] = dry + dlyL[dT] * eng.delayFb;
+                  dlyL[dlyIdx] = Math.max(-1.5, Math.min(1.5, dry + dlyR[dT] * eng.delayFb));
+                  dlyR[dlyIdx] = Math.max(-1.5, Math.min(1.5, dry + dlyL[dT] * eng.delayFb));
                   dlyIdx = (dlyIdx + 1) % DELAY_LEN;
 
-                  const f = 2 * Math.sin(Math.PI * (eng.cutoff * 0.42 + 0.02));
-                  const q = 1 - (eng.resonance * 0.85);
-                  svfLL += f * svfBL; svfBL += f * (wL - svfLL - q * svfBL);
-                  svfLR += f * svfBR; svfBR += f * (wR - svfLR - q * svfBR);
+                  for (let os = 0; os < 2; os++) {
+                    svfLL += f * svfBL; svfBL += f * (wL - svfLL - q * svfBL);
+                    svfLR += f * svfBR; svfBR += f * (wR - svfLR - q * svfBR);
+                  }
+                  if (!Number.isFinite(svfLL) || !Number.isFinite(svfBL)) { svfLL = 0; svfBL = 0; }
+                  if (!Number.isFinite(svfLR) || !Number.isFinite(svfBR)) { svfLR = 0; svfBR = 0; }
 
                   let oL = svfLL, oR = svfLR;
                   if (eng.lofiAmt > 0.2) {
@@ -451,19 +456,14 @@ jobs:
                 if (!audioCtx) {
                   const AC = window.AudioContext || window.webkitAudioContext;
                   audioCtx = new AC();
-
-                  const osc = audioCtx.createOscillator();
-                  const g = audioCtx.createGain();
-                  g.gain.value = 0.0001;
-                  osc.connect(g);
-                  g.connect(audioCtx.destination);
-                  osc.start();
+                  SR = audioCtx.sampleRate || 44100;
 
                   const bufSize = 2048;
-                  let nextTime = audioCtx.currentTime + 0.05;
+                  let nextTime = audioCtx.currentTime + 0.04;
                   setInterval(() => {
                     if (audioCtx.state !== "running") return;
-                    while (nextTime < audioCtx.currentTime + 0.15) {
+                    if (nextTime < audioCtx.currentTime) nextTime = audioCtx.currentTime + 0.02;
+                    while (nextTime < audioCtx.currentTime + 0.18) {
                       const abuf = audioCtx.createBuffer(2, bufSize, SR);
                       processAudio(abuf.getChannelData(0), abuf.getChannelData(1));
                       const src = audioCtx.createBufferSource();
@@ -481,6 +481,7 @@ jobs:
 
               document.getElementById("startBtn").onclick = async () => {
                 await ensureAudio();
+                stepSeq();
                 document.getElementById("powerOverlay").style.display = "none";
               };
 
@@ -596,7 +597,7 @@ jobs:
               document.getElementById("btnPlay").onclick = () => {
                 ensureAudio();
                 eng.playing = !eng.playing;
-                if (eng.playing) { eng.step = 0; eng.sampleCnt = 0; }
+                if (eng.playing) { eng.step = 0; eng.sampleCnt = 0; stepSeq(); }
               };
 
               setInterval(() => {
