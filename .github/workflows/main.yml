@@ -18,15 +18,20 @@ jobs:
       - name: Compile C DSP to WebAssembly
         run: |
           mkdir -p dist
-          cp web/index.html dist/index.html
           emcc src/nujabes_dsp.c web/wasm_bridge.c -O3 \
             -s WASM=1 \
+            -s SINGLE_FILE=1 \
             -s EXPORTED_FUNCTIONS='["_malloc","_free"]' \
             -s EXPORTED_RUNTIME_METHODS='["HEAP16","UTF8ToString"]' \
             -o dist/nujabes.js
+          python3 -c '
+          html = open("web/index.html").read()
+          js = open("dist/nujabes.js").read()
+          open("dist/nujabes_fm1.html", "w").write(html.replace("<script src=\"nujabes.js\"></script>", f"<script>{js}</script>"))
+          '
 
       - name: Upload Web Emulator Artifact
         uses: actions/upload-artifact@v4
         with:
           name: nujabes_web_synth
-          path: dist/
+          path: dist/nujabes_fm1.html
