@@ -1,4 +1,4 @@
-name: Build NujabesBox Pro v2.2 (Android Audio Fix)
+name: Build NujabesBox Pro v2.3 (Android Audio Stream Fix)
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
           <head>
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-            <title>M-VAVE FM-1 — NujabesBox v2.2</title>
+            <title>M-VAVE FM-1 — NujabesBox v2.3</title>
             <style>
               * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
               body {
@@ -134,7 +134,7 @@ jobs:
           </head>
           <body>
             <div id="powerOverlay">
-              <div style="color:#a1a1aa;font-size:13px;">M-VAVE FM-1 • NUJABES DSP v2.2</div>
+              <div style="color:#a1a1aa;font-size:13px;">M-VAVE FM-1 • NUJABES DSP v2.3</div>
               <button id="startBtn">⏻ POWER ON / AUDIO</button>
             </div>
 
@@ -191,9 +191,6 @@ jobs:
             </div>
 
             <script>
-              // =========================================================================
-              // MOTOR DSP NATIVO EN TIEMPO REAL (Compatible 100% con content:// y file://)
-              // =========================================================================
               const SR = 32000;
               const WT_SIZE = 256;
               const DELAY_LEN = 16000;
@@ -431,9 +428,6 @@ jobs:
                 eng.peak = pk;
               }
 
-              // =========================================================================
-              // INTERFAZ HARDWARE M-VAVE FM-1
-              // =========================================================================
               let audioCtx = null, curPage = 0;
               const trkNames = ["1:RHD", "2:BAS", "3:DRM", "4:CHD"];
               const pageNames = ["P1:MAIN", "P2:FX", "P3:MIX", "P4:ENV"];
@@ -448,11 +442,28 @@ jobs:
                 if (!audioCtx) {
                   const AC = window.AudioContext || window.webkitAudioContext;
                   audioCtx = new AC();
-                  const proc = audioCtx.createScriptProcessor(1024, 0, 2);
-                  proc.onaudioprocess = (e) => {
-                    processAudio(e.outputBuffer.getChannelData(0), e.outputBuffer.getChannelData(1));
-                  };
-                  proc.connect(audioCtx.destination);
+
+                  const osc = audioCtx.createOscillator();
+                  const g = audioCtx.createGain();
+                  g.gain.value = 0.0001;
+                  osc.connect(g);
+                  g.connect(audioCtx.destination);
+                  osc.start();
+
+                  const bufSize = 2048;
+                  let nextTime = audioCtx.currentTime + 0.05;
+                  setInterval(() => {
+                    if (audioCtx.state !== "running") return;
+                    while (nextTime < audioCtx.currentTime + 0.15) {
+                      const abuf = audioCtx.createBuffer(2, bufSize, SR);
+                      processAudio(abuf.getChannelData(0), abuf.getChannelData(1));
+                      const src = audioCtx.createBufferSource();
+                      src.buffer = abuf;
+                      src.connect(audioCtx.destination);
+                      src.start(nextTime);
+                      nextTime += bufSize / SR;
+                    }
+                  }, 25);
                 }
                 if (audioCtx.state === "suspended") await audioCtx.resume();
                 document.getElementById("audioLed").textContent = "AUDIO: " + audioCtx.state.toUpperCase();
