@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>M-VAVE FM-1 — NujabesBox Emulator</title>
+  <style>
+    body {
+      background: #141416; color: #e4e4e7; font-family: monospace;
+      display: flex; flex-direction: column; align-items: center;
+      margin: 0; padding: 16px; touch-action: manipulation;
+    }
+    .chassis {
+      background: #232529; border: 2px solid #3f3f46; border-radius: 14px;
+      padding: 16px; max-width: 420px; width: 100%; box-sizing: border-box;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+    }
+    .oled {
+      background: #050a0e; border: 3px solid #111; border-radius: 6px;
+      padding: 10px; color: #38bdf8; text-shadow: 0 0 6px rgba(56,189,248,0.5);
+      margin-bottom: 14px;
+    }
+    .oled-row { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+    .oled-big { font-size: 22px; font-weight: bold; margin: 6px 0; color: #7dd3fc; }
+    .steps { display: grid; grid-template-columns: repeat(16, 1fr); gap: 3px; margin-top: 8px; }
+    .step { height: 14px; border: 1px solid #38bdf8; }
+    .step.active { background: #38bdf8; }
+    .step.now { box-shadow: 0 -3px 0 #facc15; }
+    .encoders { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+    .enc {
+      background: #18181b; border: 1px solid #3f3f46; border-radius: 8px;
+      padding: 8px 4px; text-align: center; font-size: 11px;
+    }
+    .enc input { width: 100%; accent-color: #38bdf8; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+    button {
+      background: #27272a; color: #fff; border: 1px solid #52525b;
+      border-radius: 6px; padding: 10px 6px; font-family: monospace; font-weight: bold;
+    }
+    button:active, button.on { background: #0284c7; border-color: #38bdf8; }
+    .keys { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+    .key {
+      aspect-ratio: 1 / 1.25; background: #e4e4e7; color: #18181b;
+      border-radius: 6px; display: flex; align-items: flex-end; justify-content: center;
+      padding-bottom: 6px; font-weight: bold; font-size: 12px; user-select: none;
+    }
+    .key:active { background: #38bdf8; color: #000; transform: translateY(2px); }
+    #startBtn {
+      width: 100%; background: #16a34a; border-color: #22c55e;
+      font-size: 15px; margin-bottom: 12px; padding: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="chassis">
+    <button id="startBtn">▶ ENCENDER AUDIO DEL SINTE</button>
+
+    <div class="oled">
+      <div class="oled-row"><span id="oledHeader">NUJABES 88BPM ||</span><span id="oledTrack">KICK</span></div>
+      <div class="oled-row" id="oledParams">FLT:55% SWG:62% LF:35%</div>
+      <div class="oled-big" id="oledChord">[CHORD] Fmaj7</div>
+      <div class="steps" id="stepGrid"></div>
+    </div>
+
+    <div class="encoders">
+      <div class="enc">FILTER<br><input type="range" id="encCut" min="5" max="100" value="55"></div>
+      <div class="enc">SWING<br><input type="range" id="encSwg" min="50" max="72" value="62"></div>
+      <div class="enc">LO-FI<br><input type="range" id="encLof" min="0" max="100" value="35"></div>
+      <div class="enc">BPM<br><input type="range" id="encBpm" min="65" max="120" value="88"></div>
+    </div>
+
+    <div class="controls">
+      <button id="btnPlay">PLAY / STOP</button>
+      <button id="btnMode">MODE: CHORD</button>
+      <button id="btnDrum">DRUM: KICK</button>
+    </div>
+
+    <div class="keys" id="keyGrid"></div>
+  </div>
+
+  <script src="nujabes.js"></script>
+  <script>
+    let audioCtx = null;
+    let wasmReady = false;
+    const modes = ["CHORD", "NOTES", "DRUMS"];
+    const drums = ["KICK", "SNARE", "HAT"];
+    let curMode = 0, curDrum = 0;
+
+    // Construir rejilla visual
+    const stepGrid = document.getElementById("stepGrid");
+    for (let i = 0; i < 16; i++) {
+      const d = document.createElement("div");
+      d.className = "step";
+      d.id = "st-" + i;
+      stepGrid.appendChild(d);
+    }
+
+    const keyGrid = document.getElementById("keyGrid");
+    for (let k = 0; k < 16; k++) {
+      const btn = document.createElement("div");
+      btn.className = "key";
+      btn.textContent = k + 1;
+      const down = (e) => { e.preventDefault(); if (wasmReady) Module._wasm_key_down(k); };
+      const up   = (e) => { e.preventDefault(); if (wasmReady) Module._wasm_key_up(k); };
+      btn.addEventListener("touchstart", down);
+      btn.addEventListener("touchend", up);
+      btn.addEventListener("mousedown", down);
+      btn.addEventListener("mouseup", up);
+      keyGrid.appendChild(btn);
+    }
+
+    Module.onRuntimeInitialized = () => {
+      Module._wasm_init();
+      wasmReady = true;
+    };
+
+    document.getElementById("startBtn").onclick = () => {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 32000 });
+        const proc = audioCtx.createScriptProcessor(512, 0, 2);
+        const bufPtr = Module._malloc(512 * 2 * 2);
+
+        proc.onaudioprocess = (e) => {
+          if (!wasmReady) return;
+          Module._wasm_process(bufPtr, 512);
+          const outL = e.outputBuffer.getChannelData(0);
+          const outR = e.outputBuffer.getChannelData(1);
+          const heap16 = new Int16Array(Module.HEAP16.buffer, bufPtr, 1024);
+          for (let i = 0; i < 512; i++) {
+            outL[i] = heap16[i * 2] / 32768.0;
+            outR[i] = heap16[i * 2 + 1] / 32768.0;
+          }
+        };
+        proc.connect(audioCtx.destination);
+        document.getElementById("startBtn").style.display = "none";
+      }
+    };
+
+    document.getElementById("encCut").oninput = (e) => wasmReady && Module._wasm_set_param(0, e.target.value / 100);
+    document.getElementById("encSwg").oninput = (e) => wasmReady && Module._wasm_set_param(1, e.target.value / 100);
+    document.getElementById("encLof").oninput = (e) => wasmReady && Module._wasm_set_param(2, e.target.value / 100);
+    document.getElementById("encBpm").oninput = (e) => wasmReady && Module._wasm_set_param(3, parseFloat(e.target.value));
+
+    document.getElementById("btnPlay").onclick = () => wasmReady && Module._wasm_toggle_play();
+    document.getElementById("btnMode").onclick = () => {
+      if (!wasmReady) return;
+      curMode = (curMode + 1) % 3;
+      Module._wasm_set_mode(curMode);
+      document.getElementById("btnMode").textContent = "MODE: " + modes[curMode];
+    };
+    document.getElementById("btnDrum").onclick = () => {
+      if (!wasmReady) return;
+      curDrum = (curDrum + 1) % 3;
+      Module._wasm_set_drum(curDrum);
+      document.getElementById("btnDrum").textContent = "DRUM: " + drums[curDrum];
+    };
+
+    setInterval(() => {
+      if (!wasmReady) return;
+      const playing = Module._wasm_get_playing();
+      const step = Module._wasm_get_step();
+      const bpm = document.getElementById("encBpm").value;
+      const cut = document.getElementById("encCut").value;
+      const swg = document.getElementById("encSwg").value;
+      const lof = document.getElementById("encLof").value;
+      const chord = UTF8ToString(Module._wasm_get_chord());
+
+      document.getElementById("oledHeader").textContent = `NUJABES ${bpm}BPM ${playing ? ">" : "||"}`;
+      document.getElementById("oledParams").textContent = `FLT:${cut}% SWG:${swg}% LF:${lof}%`;
+      document.getElementById("oledChord").textContent = `[${modes[curMode]}] ${chord}`;
+
+      for (let i = 0; i < 16; i++) {
+        const el = document.getElementById("st-" + i);
+        el.classList.toggle("now", playing && i === step);
+        el.classList.toggle("active", Module._wasm_get_step_active(i) === 1);
+      }
+    }, 50);
+  </script>
+</body>
+</html>
