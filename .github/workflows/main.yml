@@ -1,4 +1,4 @@
-name: Build FM-1 Firmware
+name: Build WebAssembly Synth Emulator
 
 on:
   push:
@@ -6,31 +6,27 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-wasm:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install JieLi Toolchain & SDK
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential git wget python3
-          git clone https://github.com/fm1-dev/fm1-base.git /opt/fm1-base
-          wget -q https://github.com/fm1-dev/toolchain/releases/latest/download/pi32v2-linux-x64.tar.gz -O /tmp/toolchain.tar.gz
-          sudo tar -xzf /tmp/toolchain.tar.gz -C /opt/
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
 
-      - name: Compile NujabesBox
+      - name: Compile C DSP to WebAssembly
         run: |
-          export PATH="/opt/pi32v2/bin:$PATH"
-          cp -r src /opt/fm1-base/apps/nujabes_box
-          cd /opt/fm1-base/apps/nujabes_box
-          make
+          mkdir -p dist
+          cp web/index.html dist/index.html
+          emcc src/nujabes_dsp.c web/wasm_bridge.c -O3 \
+            -s WASM=1 \
+            -s EXPORTED_FUNCTIONS='["_malloc","_free"]' \
+            -s EXPORTED_RUNTIME_METHODS='["HEAP16","UTF8ToString"]' \
+            -o dist/nujabes.js
 
-      - name: Upload Firmware Artifact
+      - name: Upload Web Emulator Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nujabes_box_firmware
-          path: |
-            /opt/fm1-base/apps/nujabes_box/*.bin
-            /opt/fm1-base/apps/nujabes_box/*.fwsc
+          name: nujabes_web_synth
+          path: dist/
